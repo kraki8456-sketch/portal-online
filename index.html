@@ -1,0 +1,968 @@
+
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PORTAL ONLINE</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101522;color:white;font-family:Arial;overflow:hidden}
+button{background:#263c58;color:white;border:2px solid #52799e;padding:10px 14px;border-radius:7px;font-weight:bold;cursor:pointer}
+button:hover{background:#35618a}
+#main{position:absolute;inset:0;text-align:center;padding:35px;background:radial-gradient(circle,#263e5a,#101522)}
+h1{font-size:48px;color:#35e5d0;text-shadow:0 0 18px #00a99b}
+#username{color:#35e5d0;font-weight:bold;font-size:21px}
+#game{display:none;position:absolute;inset:0}
+#top{height:55px;background:#18263b;display:flex;align-items:center;justify-content:space-around;gap:5px}
+#world{display:block;width:100%;height:calc(100% - 55px);background:#70bde4;image-rendering:pixelated}
+#info{position:absolute;bottom:8px;left:8px;background:#101522dd;padding:9px;border-radius:6px;pointer-events:none}
+#gold{color:#ffe16b;font-weight:bold}
+#inventory{display:none;position:absolute;right:0;top:55px;bottom:0;width:260px;background:#18263b;border-left:3px solid #35e5d0;padding:15px;overflow:auto;z-index:10}
+#items{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#worlds{display:none;position:absolute;inset:0;background:#101522;padding:30px;text-align:center;z-index:20}
+</style>
+</head>
+<body>
+<section id="main">
+<h1>PORTAL ONLINE</h1>
+<p id="username">kraki84 (MOD)</p>
+<h2>Tervetuloa peliin!</h2>
+<p>Rakenna, tutki ja löydä harvinaisia esineitä.</p>
+<button onclick="startGame()">PELAA</button>
+</section>
+
+<section id="game">
+<div id="top">
+<b>PORTAL ONLINE</b>
+<span id="gold">Gold: 5000</span>
+<button onclick="toggleInventory()">INVENTAARIO</button>
+<button onclick="openWorlds()">MAAILMAT</button>
+<button onclick="backMenu()">VALIKKO</button>
+</div>
+<canvas id="world"></canvas>
+<div id="info">A / D = liiku | Välilyönti = hyppää | Hiiren rulla = zoomaus | R = respawn</div>
+</section>
+
+<section id="inventory">
+<h2>INVENTAARIO</h2>
+<div id="items"></div>
+<button onclick="toggleInventory()">SULJE</button>
+</section>
+
+<section id="worlds">
+<h1>MAAILMAT</h1>
+<p>Valitse oma seikkailusi!</p>
+<button onclick="enterWorld('Pixel Station')">PIXEL STATION</button>
+<button onclick="enterWorld('Oma maailma')">OMA MAAILMA</button>
+<button onclick="closeWorlds()">TAKAISIN</button>
+</section>
+</body>
+</html>
+
+<script>
+const canvas = document.getElementById("world");
+const ctx = canvas.getContext("2d");
+
+let keys = {};
+let gold = 5000;
+let currentWorld = "Pixel Station";
+let zoom = 1;
+let camera = {x:0,y:0};
+
+const player = {
+ x:400,y:300,vx:0,vy:0,
+ width:26,height:46,
+ onGround:false,
+ facing:1,
+ spawnX:400,spawnY:300
+};
+
+const MAP_W = 3000;
+const MAP_H = 1800;
+
+let inventory = {
+ "PWE":1,
+ "Mannequin":2
+};
+
+let owned = {};
+let equipped = {};
+let objects = [];
+let eventTarget = null;
+let gameRunning = false;
+
+function resizeCanvas(){
+ canvas.width = window.innerWidth;
+ canvas.height = window.innerHeight - 55;
+}
+window.addEventListener("resize",resizeCanvas);
+resizeCanvas();
+
+function startGame(){
+ document.getElementById("main").style.display="none";
+ document.getElementById("game").style.display="block";
+ resizeCanvas();
+ gameRunning=true;
+ player.x=player.spawnX;
+ player.y=player.spawnY;
+ if(!window.portalLoopStarted){
+  window.portalLoopStarted=true;
+  gameLoop();
+ }
+}
+
+function backMenu(){
+ document.getElementById("game").style.display="none";
+ document.getElementById("main").style.display="block";
+}
+
+function openWorlds(){
+ document.getElementById("worlds").style.display="block";
+}
+function closeWorlds(){
+ document.getElementById("worlds").style.display="none";
+}
+function enterWorld(name){
+ currentWorld=name;
+ player.x=player.spawnX;
+ player.y=player.spawnY;
+ objects=[];
+ document.getElementById("worlds").style.display="none";
+}
+
+document.addEventListener("keydown",e=>{
+ keys[e.key.toLowerCase()]=true;
+ if(e.code==="Space")e.preventDefault();
+ if(e.key.toLowerCase()==="r")respawn();
+ if(e.key.toLowerCase()==="e")useNearbyObject();
+});
+document.addEventListener("keyup",e=>{
+ keys[e.key.toLowerCase()]=false;
+});
+
+canvas.addEventListener("wheel",e=>{
+ e.preventDefault();
+ zoom=Math.max(0.5,Math.min(2,zoom+(e.deltaY<0?0.1:-0.1)));
+},{passive:false});
+
+function respawn(){
+ player.x=player.spawnX;
+ player.y=player.spawnY;
+ player.vx=0;
+ player.vy=0;
+}
+
+function movePlayer(){
+ player.vx=0;
+ if(keys.a||keys.arrowleft){
+  player.vx=-4;
+  player.facing=-1;
+ }
+ if(keys.d||keys.arrowright){
+  player.vx=4;
+  player.facing=1;
+ }
+ if((keys[" "]||keys.w||keys.arrowup)&&player.onGround){
+  player.vy=-10;
+  player.onGround=false;
+ }
+
+ player.x+=player.vx;
+ player.y+=player.vy;
+ player.vy+=0.45;
+
+ // Tyhjä maailma: ei maata eikä näkymättömiä maablokkeja.
+ player.onGround=false;
+
+ if(player.y>MAP_H){
+  respawn();
+ }
+
+ player.x=Math.max(0,Math.min(player.x,MAP_W));
+ camera.x=player.x-canvas.width/(2*zoom);
+ camera.y=player.y-canvas.height/(2*zoom);
+}
+
+function drawPlayer(){
+ const x=(player.x-camera.x)*zoom;
+ const y=(player.y-camera.y)*zoom;
+ const s=zoom;
+
+ ctx.save();
+ ctx.translate(x,y);
+ ctx.scale(player.facing,1);
+
+ // Reppu
+ ctx.fillStyle="#68798b";
+ ctx.fillRect(-5*s,17*s,8*s,17*s);
+
+ // Pää
+ ctx.fillStyle="#f1c49b";
+ ctx.fillRect(5*s,0,17*s,16*s);
+
+ // Hiukset
+ ctx.fillStyle="#543b2d";
+ ctx.fillRect(5*s,0,17*s,4*s);
+
+ // Silmät
+ ctx.fillStyle="#263c58";
+ ctx.fillRect(9*s,7*s,3*s,3*s);
+ ctx.fillRect(16*s,7*s,3*s,3*s);
+
+ // Vartalo
+ ctx.fillStyle="#35e5d0";
+ ctx.fillRect(4*s,16*s,20*s,17*s);
+
+ // Kädet
+ ctx.fillStyle="#f1c49b";
+ ctx.fillRect(0*s,18*s,5*s,13*s);
+ ctx.fillRect(24*s,18*s,5*s,13*s);
+
+ // Housut
+ ctx.fillStyle="#273b60";
+ ctx.fillRect(6*s,33*s,7*s,9*s);
+ ctx.fillRect(16*s,33*s,7*s,9*s);
+
+ // Kengät
+ ctx.fillStyle="#202a39";
+ ctx.fillRect(4*s,41*s,10*s,5*s);
+ ctx.fillRect(15*s,41*s,10*s,5*s);
+
+ ctx.restore();
+}
+
+function drawWorld(){
+ ctx.fillStyle="#70bde4";
+ ctx.fillRect(0,0,canvas.width,canvas.height);
+
+ // Tyhjä taivas ja avaruudenomainen maailma
+ ctx.fillStyle="#ffffff";
+ for(let i=0;i<45;i++){
+  let sx=((i*173-camera.x*0.15)%canvas.width+canvas.width)%canvas.width;
+  let sy=((i*97-camera.y*0.15)%canvas.height+canvas.height)%canvas.height;
+  ctx.fillRect(sx,sy,2,2);
+ }
+
+ drawObjects();
+ drawPlayer();
+}
+
+function drawObjects(){
+ for(const o of objects){
+  const x=(o.x-camera.x)*zoom;
+  const y=(o.y-camera.y)*zoom;
+  ctx.fillStyle=o.type==="PWE"?"#d6a53b":"#b58a62";
+  ctx.fillRect(x,y,32*zoom,32*zoom);
+  ctx.strokeStyle="white";
+  ctx.strokeRect(x,y,32*zoom,32*zoom);
+  ctx.fillStyle="white";
+  ctx.font=(10*zoom)+"px Arial";
+  ctx.fillText(o.type,x+3*zoom,y+19*zoom);
+ }
+}
+
+function gameLoop(){
+ if(gameRunning){
+  movePlayer();
+  drawWorld();
+ }
+ requestAnimationFrame(gameLoop);
+}
+
+function updateGold(){
+ document.getElementById("gold").textContent="Gold: "+gold;
+}
+</script>
+<script>
+/* INVENTAARIO JA ESINEKAUPPA */
+
+const shopItems=[
+ {name:"Green Wings",price:500,category:"Wings"},
+ {name:"Fire Wings",price:800,category:"Wings"},
+ {name:"Dark Wings",price:1000,category:"Wings"},
+ {name:"Rocket Jetpack",price:1200,category:"Jetpack"},
+ {name:"Golden Jetpack",price:1800,category:"Jetpack"},
+ {name:"Rainbow Halo",price:900,category:"Halo"},
+ {name:"Golden Halo",price:1500,category:"Halo"},
+ {name:"Radioactive Lenses",price:700,category:"Lenses"},
+ {name:"Nake Lenses",price:700,category:"Lenses"},
+ {name:"Spectrum Lenses",price:1100,category:"Lenses"},
+ {name:"Green PWR Suit",price:2000,category:"Suit"},
+ {name:"Yellow PWR Suit",price:2000,category:"Suit"},
+ {name:"Red PWR Suit",price:2000,category:"Suit"},
+ {name:"Black PWR Suit",price:2500,category:"Suit"},
+ {name:"Blue PWR Suit",price:0,category:"Suit",admin:true},
+ {name:"Laser Blaster",price:1000,category:"Weapon"},
+ {name:"Crystal Sword",price:1500,category:"Weapon"},
+ {name:"Golden Crown",price:900,category:"Hat"},
+ {name:"Magic Cape",price:1200,category:"Cape"}
+];
+
+let selectedItem="PWE";
+let mannequinClothes={};
+
+const inventoryPanel=document.getElementById("inventory");
+inventoryPanel.style.width="270px";
+document.getElementById("items").style.display="flex";
+document.getElementById("items").style.flexDirection="column";
+
+function toggleInventory(){
+ if(inventoryPanel.style.display==="block"){
+  inventoryPanel.style.display="none";
+ }else{
+  renderInventory();
+  inventoryPanel.style.display="block";
+ }
+}
+
+function renderInventory(){
+ let html="<h2>INVENTAARIO</h2>";
+ html+="<p>Valitse esine tai varuste.</p>";
+
+ for(const name in inventory){
+  if(inventory[name]>0){
+   html+=`<button onclick="selectItem('${name}')">${name} (${inventory[name]})</button>`;
+  }
+ }
+
+ html+="<hr><h3>Varusteet</h3>";
+ for(const name in owned){
+  if(owned[name]>0){
+   html+=`<button onclick="equipItem('${name}')">${name} (${owned[name]}) – PUE</button>`;
+  }
+ }
+
+ html+='<button onclick="inventoryPanel.style.display=\'none\'">SULJE</button>';
+ inventoryPanel.innerHTML=html;
+}
+
+function selectItem(name){
+ selectedItem=name;
+ inventoryPanel.style.display="none";
+}
+
+function buyItem(name){
+ const item=shopItems.find(i=>i.name===name);
+ if(!item)return;
+
+ if(item.admin && currentPlayerName!=="kraki84 (MOD)"){
+  alert("Tämä esine kuuluu vain MODille!");
+  return;
+ }
+
+ if(gold<item.price){
+  alert("Ei tarpeeksi Goldia!");
+  return;
+ }
+
+ gold-=item.price;
+ owned[name]=(owned[name]||0)+1;
+ updateGold();
+ openPWE();
+}
+
+let currentPlayerName="kraki84 (MOD)";
+
+function equipItem(name){
+ if(!owned[name])return;
+ const item=shopItems.find(i=>i.name===name);
+ if(!item)return;
+
+ if(item.admin && currentPlayerName!=="kraki84 (MOD)")return;
+
+ equipped[item.category]=name;
+ renderInventory();
+}
+
+function openPWE(){
+ let html="<h2>PWE-KAUPPA</h2>";
+ html+="<p>Osta uusia varusteita Goldilla.</p>";
+
+ for(const item of shopItems){
+  html+=`<p>${item.name} – ${item.price} Gold<br>
+  <button onclick="buyItem('${item.name}')">OSTA</button></p>`;
+ }
+
+ html+='<button onclick="renderInventory()">TAKAISIN</button>';
+ inventoryPanel.innerHTML=html;
+ inventoryPanel.style.display="block";
+}
+
+function useNearbyObject(){
+ const nearby=objects.find(o=>
+  Math.abs(o.x-player.x)<65 &&
+  Math.abs(o.y-player.y)<65
+ );
+
+ if(!nearby){
+  alert("Ei käytettävää esinettä lähellä.");
+  return;
+ }
+
+ if(nearby.type==="PWE")openPWE();
+
+ if(nearby.type==="Mannequin"){
+  let html="<h2>MANNEKIINI</h2>";
+  html+="<p>Valitse asu mannekiinille:</p>";
+
+  for(const name in owned){
+   if(owned[name]>0){
+    html+=`<p>${name} <button onclick="dressMannequin('${name}')">PUKEE</button></p>`;
+   }
+  }
+
+  html+='<button onclick="inventoryPanel.style.display=\'none\'">SULJE</button>';
+  inventoryPanel.innerHTML=html;
+  inventoryPanel.style.display="block";
+ }
+}
+
+function dressMannequin(name){
+ mannequinClothes[name]=true;
+ alert(name+" puettu mannekiinille!");
+}
+
+/* ESINEIDEN ASETTAMINEN MAAILMAAN */
+
+canvas.addEventListener("contextmenu",e=>e.preventDefault());
+
+canvas.addEventListener("mousedown",e=>{
+ if(e.button!==2)return;
+
+ const rect=canvas.getBoundingClientRect();
+ const x=(e.clientX-rect.left)/zoom+camera.x;
+ const y=(e.clientY-rect.top)/zoom+camera.y;
+
+ if(!inventory[selectedItem] || inventory[selectedItem]<=0)return;
+
+ if(selectedItem==="PWE" || selectedItem==="Mannequin"){
+  objects.push({x,y,type:selectedItem});
+  inventory[selectedItem]--;
+  renderInventory();
+ }
+});
+</script>
+<script>
+/* PWR-PUVUT */
+
+const suitColors={
+ "Green PWR Suit":"#36c95a",
+ "Yellow PWR Suit":"#f2d13d",
+ "Red PWR Suit":"#e64b4b",
+ "Black PWR Suit":"#333944",
+ "Blue PWR Suit":"#368bff"
+};
+
+function drawEquipment(x,y){
+ const s=zoom;
+ const suit=equipped.Suit;
+
+ ctx.save();
+ ctx.translate(x,y);
+
+ /* Siivet */
+ if(equipped.Wings){
+  ctx.fillStyle=equipped.Wings==="Fire Wings"?"#f47735":
+   equipped.Wings==="Dark Wings"?"#34304d":"#55dfff";
+  ctx.fillRect(-10*s,17*s,10*s,17*s);
+  ctx.fillRect(26*s,17*s,10*s,17*s);
+  ctx.fillRect(-7*s,12*s,7*s,9*s);
+  ctx.fillRect(26*s,12*s,7*s,9*s);
+ }
+
+ /* Rakettireppu */
+ if(equipped.Jetpack || suit){
+  ctx.fillStyle="#77899b";
+  ctx.fillRect(-6*s,17*s,8*s,17*s);
+  ctx.fillRect(24*s,17*s,8*s,17*s);
+  ctx.fillStyle="#ffae35";
+  if(keys.shift){
+   ctx.fillRect(-5*s,33*s,6*s,10*s);
+   ctx.fillRect(25*s,33*s,6*s,10*s);
+  }
+ }
+
+ /* PWR-puku */
+ if(suit){
+  ctx.fillStyle=suitColors[suit]||"#36c95a";
+  ctx.fillRect(4*s,16*s,21*s,18*s);
+  ctx.fillStyle="#9deaff";
+  ctx.fillRect(9*s,20*s,12*s,5*s);
+  ctx.fillStyle="#27394a";
+  ctx.fillRect(5*s,31*s,7*s,5*s);
+  ctx.fillRect(17*s,31*s,7*s,5*s);
+ }
+
+ /* Halo */
+ if(equipped.Halo){
+  ctx.strokeStyle=equipped.Halo==="Golden Halo"?"#ffe36a":"#a8faff";
+  ctx.lineWidth=3*s;
+  ctx.beginPath();
+  ctx.ellipse(13*s,-4*s,14*s,5*s,0,0,Math.PI*2);
+  ctx.stroke();
+ }
+
+ /* Linssit */
+ if(equipped.Lenses){
+  const color=
+   equipped.Lenses==="Radioactive Lenses"?"#62ff45":
+   equipped.Lenses==="Spectrum Lenses"?"#e477ff":"#ffffff";
+  ctx.fillStyle=color;
+  ctx.fillRect(9*s,7*s,5*s,4*s);
+  ctx.fillRect(17*s,7*s,5*s,4*s);
+ }
+
+ /* Hattu */
+ if(equipped.Hat){
+  ctx.fillStyle="#eac64d";
+  ctx.fillRect(5*s,-3*s,17*s,4*s);
+  ctx.fillRect(9*s,-9*s,10*s,7*s);
+ }
+
+ /* Ase */
+ if(equipped.Weapon){
+  ctx.save();
+  ctx.translate(27*s,25*s);
+  ctx.scale(player.facing,1);
+
+  if(equipped.Weapon==="Laser Blaster"){
+   ctx.fillStyle="#34485e";
+   ctx.fillRect(0,-4*s,19*s,8*s);
+   ctx.fillStyle="#42f5ff";
+   ctx.fillRect(14*s,-3*s,8*s,6*s);
+   ctx.fillStyle="#f1c84e";
+   ctx.fillRect(4*s,4*s,5*s,6*s);
+  }else{
+   ctx.fillStyle="#9af5ff";
+   ctx.fillRect(7*s,-17*s,5*s,20*s);
+   ctx.fillStyle="#ffffff";
+   ctx.fillRect(8*s,-21*s,3*s,5*s);
+   ctx.fillStyle="#a47745";
+   ctx.fillRect(3*s,3*s,13*s,4*s);
+  }
+  ctx.restore();
+ }
+
+ ctx.restore();
+}
+
+/* PÄIVITETTY PELAAJAN PIIRTO */
+
+function drawPlayer(){
+ const x=(player.x-camera.x)*zoom;
+ const y=(player.y-camera.y)*zoom;
+ const s=zoom;
+
+ ctx.save();
+ ctx.translate(x,y);
+
+ // Jalat
+ ctx.fillStyle="#273b60";
+ ctx.fillRect(6*s,33*s,7*s,9*s);
+ ctx.fillRect(16*s,33*s,7*s,9*s);
+
+ // Kengät
+ ctx.fillStyle="#202a39";
+ ctx.fillRect(4*s,41*s,10*s,5*s);
+ ctx.fillRect(15*s,41*s,10*s,5*s);
+
+ // Kädet
+ ctx.fillStyle="#f1c49b";
+ ctx.fillRect(0,18*s,5*s,13*s);
+ ctx.fillRect(24*s,18*s,5*s,13*s);
+
+ // Vartalo
+ if(!equipped.Suit){
+  ctx.fillStyle="#35e5d0";
+  ctx.fillRect(4*s,16*s,21*s,18*s);
+ }
+
+ // Pää näkyy aina
+ ctx.fillStyle="#f1c49b";
+ ctx.fillRect(5*s,0,17*s,16*s);
+
+ ctx.fillStyle="#543b2d";
+ ctx.fillRect(5*s,0,17*s,4*s);
+
+ ctx.fillStyle="#263c58";
+ ctx.fillRect(9*s,7*s,3*s,3*s);
+ ctx.fillRect(17*s,7*s,3*s,3*s);
+
+ ctx.restore();
+
+ drawEquipment(x,y);
+}
+
+/* JETPACKIN LIIKE */
+
+let jetFuel=100;
+
+function updateJetpack(){
+ if((equipped.Jetpack||equipped.Suit)&&keys.shift&&jetFuel>0){
+  player.vy=-4;
+  jetFuel-=0.5;
+ }else if(jetFuel<100){
+  jetFuel+=0.2;
+ }
+}
+
+const previousMovePlayer=movePlayer;
+movePlayer=function(){
+ previousMovePlayer();
+ updateJetpack();
+};
+
+/* ADMIN-ASEMA */
+
+function equipItem(name){
+ if(!owned[name])return;
+ const item=shopItems.find(i=>i.name===name);
+ if(!item)return;
+
+ if(name==="Blue PWR Suit"&&currentPlayerName!=="kraki84 (MOD)"){
+  alert("Sininen PWR-puku kuuluu vain MODille!");
+  return;
+ }
+
+ equipped[item.category]=name;
+ renderInventory();
+}
+</script>
+<script>
+/* TAPAHTUMAT */
+
+let activeEvent=null;
+let eventItems=[];
+let eventFrame=0;
+
+const eventNames={
+ gold:"KULTASADE",
+ butterfly:"PERHOSTAPAHTUMA",
+ crystal:"KRISTALLISADE",
+ treasure:"AARREJAHTI"
+};
+
+function startEvent(type){
+ if(currentPlayerName!=="kraki84 (MOD)"){
+  alert("Vain MOD voi käynnistää tapahtumia!");
+  return;
+ }
+
+ if(activeEvent){
+  alert("Edellinen tapahtuma on vielä käynnissä!");
+  return;
+ }
+
+ if(!eventNames[type])return;
+
+ activeEvent=type;
+ eventItems=[];
+ eventFrame=0;
+
+ for(let i=0;i<24;i++){
+  eventItems.push({
+   x:player.x+(Math.random()*900-450),
+   y:player.y-300-Math.random()*500,
+   vy:1+Math.random()*3,
+   phase:Math.random()*6.28
+  });
+ }
+
+ document.getElementById("eventMessage").textContent=
+  "TAPAHTUMA: "+eventNames[type]+" – kerää esineet!";
+
+ alert(eventNames[type]+" alkoi!");
+ saveGame();
+}
+
+function updateEvent(){
+ if(!activeEvent)return;
+
+ eventFrame++;
+
+ for(let item of eventItems){
+  if(activeEvent==="butterfly"){
+   item.x+=Math.sin(eventFrame*0.04+item.phase)*2;
+   item.y+=Math.cos(eventFrame*0.05+item.phase)*1.5;
+  }else{
+   item.y+=item.vy;
+   if(item.y>player.y+500){
+    item.y=player.y-500-Math.random()*300;
+    item.x=player.x+(Math.random()*900-450);
+   }
+  }
+
+  let dx=Math.abs(player.x-item.x);
+  let dy=Math.abs(player.y-item.y);
+
+  if(dx<35&&dy<45){
+   if(activeEvent==="gold"){
+    gold+=100;
+   }else if(activeEvent==="butterfly"){
+    owned["Captured Butterfly"]=(owned["Captured Butterfly"]||0)+1;
+   }else if(activeEvent==="crystal"){
+    owned["Event Crystal"]=(owned["Event Crystal"]||0)+1;
+   }else if(activeEvent==="treasure"){
+    gold+=500;
+    owned["Treasure Chest"]=(owned["Treasure Chest"]||0)+1;
+   }
+
+   item.collected=true;
+  }
+ }
+
+ eventItems=eventItems.filter(item=>!item.collected);
+
+ if(eventItems.length===0){
+  let finished=activeEvent;
+  activeEvent=null;
+  document.getElementById("eventMessage").textContent=
+   "TAPAHTUMA SUORITETTU: "+eventNames[finished]+"!";
+  alert("Tapahtuma suoritettu! Hienoa!");
+ }
+
+ updateGold();
+ saveGame();
+}
+
+function drawEvent(){
+ if(!activeEvent)return;
+
+ for(let item of eventItems){
+  let x=(item.x-camera.x)*zoom;
+  let y=(item.y-camera.y)*zoom;
+
+  if(activeEvent==="gold"){
+   ctx.fillStyle="#ffdf45";
+   ctx.beginPath();
+   ctx.arc(x,y,9*zoom,0,Math.PI*2);
+   ctx.fill();
+   ctx.strokeStyle="#fff5a0";
+   ctx.stroke();
+  }
+
+  if(activeEvent==="butterfly"){
+   ctx.fillStyle="#e879ff";
+   ctx.fillRect(x-9*zoom,y-5*zoom,8*zoom,8*zoom);
+   ctx.fillRect(x+2*zoom,y-5*zoom,8*zoom,8*zoom);
+   ctx.fillStyle="#fff";
+   ctx.fillRect(x,y-5*zoom,3*zoom,12*zoom);
+  }
+
+  if(activeEvent==="crystal"){
+   ctx.fillStyle="#72f3ff";
+   ctx.beginPath();
+   ctx.moveTo(x,y-12*zoom);
+   ctx.lineTo(x+9*zoom,y);
+   ctx.lineTo(x,y+12*zoom);
+   ctx.lineTo(x-9*zoom,y);
+   ctx.closePath();
+   ctx.fill();
+  }
+
+  if(activeEvent==="treasure"){
+   ctx.fillStyle="#9b5b28";
+   ctx.fillRect(x-10*zoom,y-8*zoom,20*zoom,16*zoom);
+   ctx.fillStyle="#ffdf45";
+   ctx.fillRect(x-10*zoom,y-3*zoom,20*zoom,4*zoom);
+  }
+ }
+}
+
+const oldEventDrawWorld=drawWorld;
+drawWorld=function(){
+ oldEventDrawWorld();
+ drawEvent();
+};
+
+const oldEventMovePlayer=movePlayer;
+movePlayer=function(){
+ oldEventMovePlayer();
+ updateEvent();
+};
+
+/* MOD-PANEELI */
+
+function openAdmin(){
+ if(currentPlayerName!=="kraki84 (MOD)"){
+  alert("Sinulla ei ole MOD-oikeuksia!");
+  return;
+ }
+
+ let html="<h2>MOD-PANEELI</h2>";
+ html+="<p>Kirjautunut: kraki84 (MOD)</p>";
+ html+='<button onclick="adminGold()">+10000 GOLD</button>';
+ html+="<h3>KÄYNNISTÄ TAPAHTUMA</h3>";
+ html+='<button onclick="startEvent(\'gold\')">KULTASADE</button>';
+ html+='<button onclick="startEvent(\'butterfly\')">PERHOSET</button>';
+ html+='<button onclick="startEvent(\'crystal\')">KRISTALLISADE</button>';
+ html+='<button onclick="startEvent(\'treasure\')">AARREJAHTI</button>';
+ html+="<hr>";
+ html+='<button onclick="respawn()">RESPAWN</button>';
+ html+='<button onclick="inventoryPanel.style.display=\'none\'">SULJE</button>';
+
+ inventoryPanel.innerHTML=html;
+ inventoryPanel.style.display="block";
+}
+
+function adminGold(){
+ if(currentPlayerName!=="kraki84 (MOD)")return;
+ gold+=10000;
+ updateGold();
+ saveGame();
+ alert("10000 Gold lisätty!");
+}
+
+/* TAPAHTUMATEKSTI JA MOD-PAINIKE */
+
+let eventBar=document.createElement("div");
+eventBar.style.cssText=
+ "position:absolute;top:62px;left:8px;z-index:5;display:flex;gap:6px";
+
+eventBar.innerHTML=
+ '<button onclick="openAdmin()">MOD</button>';
+
+document.getElementById("game").appendChild(eventBar);
+
+let eventMessage=document.createElement("div");
+eventMessage.id="eventMessage";
+eventMessage.style.cssText=
+ "position:absolute;top:110px;left:8px;background:#18263bdd;padding:8px;border-radius:6px";
+
+document.getElementById("game").appendChild(eventMessage);
+
+/* TALLENNUS */
+
+function saveGame(){
+ try{
+  localStorage.setItem("portalOnlineSave",JSON.stringify({
+   gold:gold,
+   inventory:inventory,
+   owned:owned,
+   equipped:equipped,
+   objects:objects,
+   currentWorld:currentWorld,
+   player:{
+    x:player.x,
+    y:player.y,
+    spawnX:player.spawnX,
+    spawnY:player.spawnY
+   }
+  }));
+ }catch(e){
+  console.log("Tallennusvirhe",e);
+ }
+}
+
+function loadGame(){
+ try{
+  let data=JSON.parse(localStorage.getItem("portalOnlineSave"));
+  if(!data)return;
+
+  gold=data.gold??gold;
+  inventory=data.inventory||inventory;
+  owned=data.owned||{};
+  equipped=data.equipped||{};
+  objects=data.objects||[];
+  currentWorld=data.currentWorld||currentWorld;
+
+  if(data.player){
+   Object.assign(player,data.player);
+  }
+
+  updateGold();
+ }catch(e){
+  console.log("Tallennusta ei voitu ladata",e);
+ }
+}
+
+let saveLoaded=false;
+const finalStartGame=startGame;
+
+startGame=function(){
+ if(!saveLoaded){
+  loadGame();
+  saveLoaded=true;
+ }
+ finalStartGame();
+ updateGold();
+};
+
+window.addEventListener("beforeunload",saveGame);
+setInterval(saveGame,5000);
+
+updateGold();
+</script>
+</body>
+</html>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const portalSocket = io();
+const otherPlayers = {};
+
+portalSocket.on("connect", () => {
+  console.log("PORTAL ONLINE: yhteys palvelimeen toimii");
+});
+
+function portalJoin(name) {
+  portalSocket.emit("joinGame", name);
+}
+
+portalSocket.on("currentPlayers", players => {
+  Object.keys(otherPlayers).forEach(id => delete otherPlayers[id]);
+  Object.assign(otherPlayers, players);
+  delete otherPlayers[portalSocket.id];
+});
+
+portalSocket.on("newPlayer", p => {
+  otherPlayers[p.id] = p;
+});
+
+portalSocket.on("playerMoved", p => {
+  otherPlayers[p.id] = p;
+});
+
+portalSocket.on("playerLeft", id => {
+  delete otherPlayers[id];
+});
+
+const oldStartGame = startGame;
+startGame = function(name) {
+  oldStartGame(name);
+  portalJoin(name || "Pelaaja");
+};
+
+const oldMovePlayer = movePlayer;
+movePlayer = function() {
+  oldMovePlayer();
+  if (portalSocket.connected && player) {
+    portalSocket.emit("move", {
+      x: player.x,
+      y: player.y
+    });
+  }
+};
+
+const oldDrawWorld = drawWorld;
+drawWorld = function() {
+  oldDrawWorld();
+
+  for (const id in otherPlayers) {
+    const p = otherPlayers[id];
+    const x = (p.x - camera.x) * zoom;
+    const y = (p.y - camera.y) * zoom;
+
+    ctx.fillStyle = "#35d9ff";
+    ctx.fillRect(x - 10 * zoom, y - 30 * zoom, 20 * zoom, 30 * zoom);
+
+    ctx.fillStyle = "white";
+    ctx.font = "12px Arial";
+    ctx.fillText(p.name, x - 25 * zoom, y - 36 * zoom);
+  }
+};
+</script>
+
+
+
+
